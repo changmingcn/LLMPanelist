@@ -1410,3 +1410,77 @@ def test_item12_a_missing_variant_request_cannot_rewrite_an_existing_variant():
     assert fixed["variants"] == [dict(x, sign="pass"), y]
     fixed = vote.apply_patch(body, patch(body, (sign, "pass"), ("/body/variants/-", y)), [*allowed, sign])
     assert fixed["variants"] == [dict(x, sign="pass"), y]
+
+
+# The unversioned fixtures above exercise the rule pinned for pre-upgrade sessions.
+def ranked_ballots(orders):
+    result = []
+    for family, order in zip(FAMILIES, orders):
+        mp = a_map()
+        body = a_ballot(mp, dict.fromkeys(IDS, 85), order[0])
+        del body["first"]
+        aliases = {d: code for code, d in mp["docs"].items()}
+        body["ranking"] = [aliases[d] for d in order]
+        result.append(cast(family, body, mp))
+    return result
+
+
+def test_all_216_strict_panels_follow_points_only():
+    freeze = dict(FREEZE, voting=vote.RANKED)
+    counts = [0, 0, 0]
+    for orders in product(list(permutations(IDS)), repeat=3):
+        ballots_in_order = ranked_ballots(orders)
+        result = vote.tally(freeze, ballots_in_order)
+        expected = dict.fromkeys(IDS, 0)
+        for order in orders:
+            for doc, points in zip(order, (3, 2, 1)):
+                expected[doc] += points
+        assert sum(expected.values()) == 18
+        assert {r["draft"]: r["points"] for r in result["rows"]} == expected
+        leaders = sorted(d for d in IDS if expected[d] == max(expected.values()))
+        assert result["leaders"] == leaders
+        assert result["status"] == ("ranked" if len(leaders) == 1 else "tie")
+        counts[len(leaders)-1] += 1
+    assert counts == [186, 18, 12]
+
+
+def test_first_vote_majority_can_share_the_lead_and_does_not_break_the_tie():
+    a, b, c = IDS
+    cast_votes = ranked_ballots([(a, b, c), (a, b, c), (b, c, a)])
+    result = vote.tally(dict(FREEZE, voting=vote.RANKED), cast_votes)
+    assert result["leaders"] == [a, b]
+    assert [r["points"] for r in result["rows"]] == [7, 7, 4]
+    assert [r["votes"] for r in result["rows"]] == [2, 1, 0]
+    with pytest.raises(Bad):
+        vote.tally(FREEZE, cast_votes)
+
+
+def test_ranked_ballot_needs_a_permutation_and_respects_the_rubric():
+    mp = a_map()
+    ctx = dict(ctx_of(mp), voting=vote.RANKED)
+    original = a_ballot(mp, dict(zip(IDS, (90, 85, 85))), IDS[0])
+    assert "/body/ranking" in bad(validate, "ballot", original, ctx)
+    del original["first"]
+    a, b, c = [next(code for code, d in mp["docs"].items() if d == key) for key in IDS]
+    for order in ([a, b, c], [a, c, b]):
+        assert validate("ballot", dict(original, ranking=order), ctx)["ranking"] == order
+    for order in (None, a, [], [a, b], [a, b, b], [a, c, []], [a, b, "unknown"], [b, a, c]):
+        assert "/body/ranking" in bad(validate, "ballot", dict(original, ranking=order), ctx)
+    assert "/body" in bad(validate, "ballot", None, ctx)
+
+
+def test_tied_dissent_is_independent_of_private_draft_ids():
+    a, b, c = IDS
+    orderings = [(a, b, c), (a, b, c), (b, c, a)]
+    totals = [(95, 70, 69), (79, 75, 74), (50, 95, 60)]
+    for perm in permutations(IDS):
+        rename = dict(zip(IDS, perm))
+        freeze = dict(FREEZE, voting=vote.RANKED, drafts={rename[d]: v for d, v in FREEZE["drafts"].items()})
+        rows = ranked_ballots(orderings)
+        for row, scores in zip(rows, totals):
+            row["first"] = rename[row["first"]]
+            row["ranking"] = [rename[d] for d in row["ranking"]]
+            row["scores"] = {rename[d]: {"total": n, "parts": parts(n)} for d, n in zip(IDS, scores)}
+        result = vote.tally(freeze, rows)
+        assert set(result["leaders"]) == {rename[a], rename[b]}
+        assert result["dissent"] == []

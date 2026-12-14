@@ -5,7 +5,7 @@ description: Run a three-family LLM panel (会商) for a decision, plan or draft
 
 # LLMPanelist
 
-Act as the host. The three model families propose, vote, merge and check. Preserve their judgments, including ties and dissent. Keep your own recommendations separate from the panel record.
+Act as the host. The three model families propose, vote, merge and check. The controller awards 3, 2 and 1 points per ranking and adds all three ballots. Preserve tied leaders and dissent. Keep your own recommendations separate from the panel record.
 
 ## Start
 

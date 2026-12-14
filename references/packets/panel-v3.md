@@ -57,6 +57,41 @@ The three proposals carry codes that are yours alone. One of them may come from 
 
 {{RUBRIC}}
 
+`parts` holds those points in order and `total` is their sum. Use what the question card makes checkable: test the claims and examples that decide the score. A broken hard constraint is a key defect. List the three private proposal codes ({{DOC1}}, {{DOC2}}, {{DOC3}}) in `ranking`, best to worst, each exactly once. Place higher rubric totals first. Break any equal totals yourself on the merits and explain the order in `why`. The host gives 3 points to your first proposal, 2 to your second and 1 to your third. All three ballots count equally. Highest sum wins. Equal highest sums remain tied.
+
+**Table 2, the single measures.** Do this independently of Table 1: a weak proposal can hold the best answer to one part. For every measure listed in a proposal's index give one row with `advice`:
+- `优先保留`: should be in the final plan whichever proposal wins
+- `值得试验`: promising, but a test must decide
+- `反对`: should stay out, with the damage it does
+- `无此建议`: no view
+
+Add measures that the author did not list under `extras` (`"item": null`, located by a quote). A new combination of measures goes there too, with its sources in `combination` and its hypothesis in `assumption`. Never put a combination in `nominations`: a row there speaks for that one measure only, so give a measure of the combination its own row if you also want it kept. If a proposal has nothing worth a row, put its code and the reason in `none` instead. There is no quota.
+
+`benefit` says what improves compared with the other proposals. `cost` names the price or the conflict. `insertion` says where it would join another plan. `test` is the smallest check that separates success from failure. For `无此建议` a short `reason` is enough and the other text fields may be "-".
+
+## Answer
+One JSON object and nothing else.
+
+```text
+{"kind":"ballot","view":"{{VIEW_ID}}","body":{
+  "scores":[{"doc":"{{DOC1}}","parts":[0,0,0,0,0],"total":0,"strongest":"...","defect":"...","refs":[{"doc":"{{DOC1}}","quote":"..."}]}, (one per proposal)],
+  "ranking":["<best code>","<second code>","<third code>"],"why":"...",
+  "nominations":[{"doc":"{{DOC1}}","item":"{{DOC1}}-1","loc":{"doc":"{{DOC1}}","quote":"..."},"action":"...","advice":"优先保留","reason":"...","benefit":"...","conditions":"...","cost":"...","insertion":"...","test":"...","combination":[],"assumption":null}],
+  "extras":[],
+  "none":{}},
+ "sources":[]}
+```
+<!-- /p3 -->
+
+<!-- Pre-upgrade sessions only. -->
+<!-- p3:judge-legacy -->
+## Your job: score three proposals and nominate single measures
+The three proposals carry codes that are yours alone. One of them may come from your own model family. Judge each text by what it says, never by a guess about its author. Read all three completely before you score.
+
+**Table 1, the whole proposals.** Give whole points per criterion, in this order:
+
+{{RUBRIC}}
+
 `parts` holds those points in order and `total` is their sum. Use what the question card makes checkable: test the claims and examples that decide the score. A broken hard constraint is a key defect. `first` is your one first vote, for the proposal best suited to carry the final plan. It must have your highest total. When totals tie, choose by the main architecture and say why.
 
 **Table 2, the single measures.** Do this independently of Table 1: a weak proposal can hold the best answer to one part. For every measure listed in a proposal's index give one row with `advice`:

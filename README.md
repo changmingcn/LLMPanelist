@@ -2,9 +2,21 @@
 
 **让三家模型各写一份方案，匿名投票选出底稿，再把其他方案里的好办法逐条挑出来。** 最后两家模型先盲读原稿与整合稿，再核对每一项改动。主持人负责分发材料和报告结果，没有投票权。
 
-[离线演示](#离线演示) · [安装技能](#安装技能) · [实际会商](#实际会商) · [Protocol and adapters](references/panel-v3.md)
+[计票规则](#计票规则) · [离线演示](#离线演示) · [安装技能](#安装技能) · [实际会商](#实际会商) · [Protocol and adapters](references/panel-v3.md)
 
 > A three-family panel for Claude, GPT and Gemini. Each family writes a proposal and votes on all three. The winning family merges individual measures. The other two compare both versions blind, then check the changes against the evidence. [English guide](references/panel-v3.md)
+
+## 计票规则
+
+三家各自匿名评完全部三份方案，包括自家方案。每家把三稿排出先后，第一名得 **3 分**，第二名 **2 分**，第三名 **1 分**。三家积分相加，总分最高的方案成为整合底稿。每份方案得 3 至 9 分，全部积分合计 18 分。
+
+| 方案 | 评委一 | 评委二 | 评委三 | 积分合计 |
+| --- | ---: | ---: | ---: | ---: |
+| 甲 | 3 | 3 | 1 | **7** |
+| 乙 | 2 | 2 | 3 | **7** |
+| 丙 | 1 | 1 | 2 | 4 |
+
+这个例子中甲乙并列。甲虽然拿到两次第一，也不能单独胜出。百分制分项评分帮助每位评委排序，单家评分相同时由该评委排出先后并说明理由。总分并列时保留并列，不用百分制均分或第一名次数加赛。单项措施另行提名，不影响方案积分。升级前创建的会商沿用原规则。
 
 ## 离线演示
 
@@ -18,7 +30,7 @@ python3 scripts/panel.py verify sessions/demo
 cat sessions/demo/results/summary.md
 ```
 
-演示用脚本模拟三家回答。题目是设计一套不改动原文的数字核对工具。“逐条登记”拿到两张第一票，另一份方案的“用 29.9 和 30.1 检查门槛附近的舍入”也得到两家支持。打开 `results/merge-ledger.md`，可以看到它怎样进入整合稿。每场会商随机分配方案代号，重复演示请换一个新目录。
+演示用脚本模拟三家回答。题目是设计一套不改动原文的数字核对工具。“逐条登记”以 3 + 3 + 2 = 8 分胜出，另一份方案的“用 29.9 和 30.1 检查门槛附近的舍入”也得到两家支持。打开 `results/merge-ledger.md`，可以看到它怎样进入整合稿。每场会商随机分配方案代号，重复演示请换一个新目录。
 
 ## 安装技能
 
@@ -58,12 +70,12 @@ python3 scripts/panel.py status sessions/review
 | 想了解什么 | 查看会商目录中的文件 |
 | --- | --- |
 | 谁胜出，哪一版可以用 | `results/summary.md` |
-| 各家怎样评分，为什么投这一票 | `results/scores.md` |
+| 各家怎样评分、排序和给分 | `results/scores.md` |
 | 哪些措施被提名，最后有没有采纳 | `results/nominations.md` 和 `results/merge-ledger.md` |
 | 两家复核者发现了什么 | `results/checks.md` |
 | 完整记录和方案贡献 | `results/record.json` 和 `results/contributions.md` |
 
-平票且去掉自评分后仍无法分出胜负时，会商交付并列报告和原稿。只有一份方案获准交付时，正文为 `results/final-plan.md`。请以报告中的结论和条件为准。
+最高积分并列时，会商交付并列报告和原稿。只有一份方案获准交付时，正文为 `results/final-plan.md`。请以报告中的结论和条件为准。
 
 ## 版本与边界
 

@@ -305,6 +305,8 @@ def packet_text(state, slot, files, body_blocks, engine, gated=True, **values) -
     """gated=False: a checker job that seals nothing (a correction, or part 1 sealed in an earlier session)."""
     s = state["slots"][slot]
     b = blocks()
+    if state.get("voting") != vote.RANKED:
+        b["judge"] = b["judge-legacy"]
     material = ("Read-only material for every seat, read in place: "
                 + ", ".join(f"`{m['root']}`" for m in state["material"]) + "\n\n") if state["material"] else ""
     text = "\n".join([b["common"], *(b[name] for name in body_blocks)])
@@ -386,7 +388,8 @@ def publish(session, state, slot) -> dict:
     elif s["role"] == "judge":
         mp = store.get(state["maps"][slot])
         files.update(plan_files(session, state, mp))
-        packet = packet_text(state, slot, files, ["judge"], engine, RUBRIC=rubric_md(state["rubric"]), DOC1=mp["order"][0])
+        packet = packet_text(state, slot, files, ["judge"], engine, RUBRIC=rubric_md(state["rubric"]), DOC1=mp["order"][0],
+                             DOC2=mp["order"][1], DOC3=mp["order"][2])
     elif s["role"] == "merger":
         count = store.get(state["count"])
         winner = count["tally"]["leaders"][0]
@@ -496,9 +499,11 @@ def resubmit_form(session, state, slot, files, map_ref) -> bytes:
     values = {}
     if s["role"] in ("judge", "merger"):
         mp = session.store.get(map_ref)
-        values = ({"RUBRIC": rubric_md(state["rubric"]), "DOC1": mp["order"][0]} if s["role"] == "judge" else
+        values = ({"RUBRIC": rubric_md(state["rubric"]), "DOC1": mp["order"][0],
+                   "DOC2": mp["order"][1], "DOC3": mp["order"][2]} if s["role"] == "judge" else
                   {"REPAIR": REPAIR_NOTE if state["repairs"] else "", "DOC1": mp["order"][1]})
-    return fill(blocks()[s["role"]], VIEW_ID=s["view"], **values).encode()
+    template = "judge-legacy" if s["role"] == "judge" and state.get("voting") != vote.RANKED else s["role"]
+    return fill(blocks()[template], VIEW_ID=s["view"], **values).encode()
 
 
 def novelty_map(mp, led) -> dict:
@@ -714,7 +719,8 @@ def accept(session, state, slot, sub) -> dict:
     if s["role"] == "judge":
         items = {i: {"doc": i.rsplit("-", 1)[0], "action": cat[mid]["action"], "quote": cat[mid]["loc"]["quote"]}
                  for i, mid in mp["items"].items()}
-        body = vote.validate("ballot", sub["body"], {"rubric": state["rubric"], "docs": docs, "items": items,
+        body = vote.validate("ballot", sub["body"], {"voting": frozen(session, state).get("voting", vote.LEGACY),
+                                                     "rubric": state["rubric"], "docs": docs, "items": items,
                                                      "common": common})
         return dict(head, body=body, basis=state["freeze"])
     if s["role"] == "merger":
@@ -783,6 +789,8 @@ def cmd_seal(session, state, args) -> int:
               "common": vote.digest(state["common"]), "catalog": state["catalog"],
               "material": [],
               "drafts": {d["id"]: {"version": d["version"], "family": d["family"]} for d in drafts}}
+    if "voting" in state:
+        freeze["voting"] = state["voting"]
     state["freeze"] = store.put(freeze)
     remember(state, state["freeze"], deps=[s["accepted"] for s in slots_of(state, "author").values()])
     state["phase"] = "sealed"
@@ -804,7 +812,10 @@ def cmd_review(session, state, args) -> int:
 
 
 def frozen(session, state):
-    return dict(session.store.get(state["freeze"]), hash=state["freeze"])
+    data = session.store.get(state["freeze"])
+    if data.get("voting", vote.LEGACY) != state.get("voting", vote.LEGACY):
+        raise Refusal("voting method differs from the sealed session. Restore the original session")
+    return dict(data, hash=state["freeze"])
 
 
 def ballots_of(session, state) -> list:
@@ -834,9 +845,13 @@ def cmd_count(session, state, args) -> int:
     else:
         state["disposition"] = "open"
     session.store.commit(state, "count")
-    print(f"{t['status']}: {', '.join(t['leaders'])}; first votes "
-          + " ".join(f"{r['draft']}={r['votes']}" for r in t["rows"]) + "; external means "
-          + " ".join(f"{r['draft']}={r['external'] / 2:g}" for r in t["rows"]))
+    if t.get("voting") == vote.RANKED:
+        print(f"{t['status']}: {', '.join(t['leaders'])}; 3-2-1 points "
+              + " ".join(f"{r['draft']}={r['points']}" for r in t["rows"]))
+    else:
+        print(f"{t['status']}: {', '.join(t['leaders'])}; first votes "
+              + " ".join(f"{r['draft']}={r['votes']}" for r in t["rows"]) + "; external means "
+              + " ".join(f"{r['draft']}={r['external'] / 2:g}" for r in t["rows"]))
     return 0
 
 
@@ -1054,13 +1069,20 @@ def tie_files(session, state) -> dict:
     public = public_map(pub)
     judges = {b["hash"]: pub["judge"][b["family"]] for b in ballots}
     family_label = pub["judge"]
-    lines = ["# 会商结果：并列，没有唯一主体", "", "并列方案：" + "、".join(names[d] for d in t["leaders"]), "",
-             "| 方案 | 第一票 | 三家均分 | 去本家均分 |", "|---|---:|---:|---:|"]
-    lines += [f"| {names[r['draft']]} | {r['votes']} | {r['full'] / 3:.2f} | {r['external'] / 2:.2f} |" for r in t["rows"]]
-    lines.append("")
-    lines.append("去掉本家评分后名次有变化。" if t.get("rank_changed") else "去掉本家评分后名次没有变化。")
-    lines += ["", "## 各评委的总分与理由", "", "| 评委 | " + " | ".join(names.values()) + " | 第一票 |",
-              "|---|" + "---:|" * len(names) + "---|"]
+    if t.get("voting") == vote.RANKED:
+        lines = ["# 会商结果：最高积分并列", "", "并列方案：" + "、".join(names[d] for d in t["leaders"]),
+                 "", "每位评委按名次给3、2、1分。最高积分相同，保留并列。", ""]
+        lines += fin.rank_table(t, ballots, names, family_label)
+        lines += ["", "## 各评委的百分制评分与理由", "", "| 评委 | " + " | ".join(names.values()) + " | 首选 |",
+                  "|---|" + "---:|" * len(names) + "---|"]
+    else:
+        lines = ["# 会商结果：并列，没有唯一主体", "", "并列方案：" + "、".join(names[d] for d in t["leaders"]), "",
+                 "| 方案 | 第一票 | 三家均分 | 去本家均分 |", "|---|---:|---:|---:|"]
+        lines += [f"| {names[r['draft']]} | {r['votes']} | {r['full'] / 3:.2f} | {r['external'] / 2:.2f} |" for r in t["rows"]]
+        lines.append("")
+        lines.append("去掉本家评分后名次有变化。" if t.get("rank_changed") else "去掉本家评分后名次没有变化。")
+        lines += ["", "## 各评委的总分与理由", "", "| 评委 | " + " | ".join(names.values()) + " | 第一票 |",
+                  "|---|" + "---:|" * len(names) + "---|"]
     displayed, reasons = [], []
     for b in ballots:
         mp = session.store.get(session.store.get(b["hash"])["map_hash"])
@@ -1069,7 +1091,9 @@ def tie_files(session, state) -> dict:
                      + f" | {names[b['first']]} |")
         row = b["scores"][b["first"]]
         reasons.append(f"- {judges[b['hash']]}首选{names[b['first']]}：{say(b['first_why'])} 主要不足：{say(row['defect'])}")
-        displayed.append({"judge": judges[b["hash"]], "first": names[b["first"]], "why": say(b["first_why"]),
+        ranking = [names[d] for d in b.get("ranking", [])]
+        displayed.append({**({"ranking": ranking, "points": dict(zip(ranking, (3, 2, 1)))} if ranking else {}),
+                          "judge": judges[b["hash"]], "first": names[b["first"]], "why": say(b["first_why"]),
                           "totals": {names[d]: b["scores"][d]["total"] for d in names},
                           "parts": {names[d]: b["scores"][d]["parts"] for d in names},
                           "scores": {names[d]: {k: say(b["scores"][d][k]) for k in ("strongest", "defect")}

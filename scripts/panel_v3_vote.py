@@ -9,6 +9,8 @@ import unicodedata
 from copy import deepcopy
 
 FAMILIES = ("anthropic", "openai", "google")
+RANKED = "rank-321"
+LEGACY = "first-choice"
 RUBRIC = [{"criterion": "总体架构与目标适配", "max": 35}, {"criterion": "关键事实与推理", "max": 25},
           {"criterion": "实施与验证", "max": 20}, {"criterion": "创新与适应性", "max": 15},
           {"criterion": "成本与复杂度", "max": 5}]
@@ -657,7 +659,9 @@ def _ballot(body, ctx, errs):
         raise Bad("context", "", f"one name for a proposal and a common document: {', '.join(clash)}")
     cited = {**docs, **common}
     out = {"scores": [], "nominations": [], "extras": [], "none": {}}
-    if errs.obj(body, "/body", ("scores", "first", "why", "nominations", "extras", "none")) is None:
+    ranked = ctx.get("voting", RANKED if isinstance(body, dict) and "ranking" in body else LEGACY) == RANKED
+    choice = "ranking" if ranked else "first"
+    if errs.obj(body, "/body", ("scores", choice, "why", "nominations", "extras", "none")) is None:
         return out
 
     def reason(row, p, key):
@@ -701,12 +705,22 @@ def _ballot(body, ctx, errs):
         if doc not in sums:
             errs.add("doc-missing", "/body/scores/-", f"no score row for {doc}; append it under this pointer, unless a row "
                      "named above is meant for it")
-    out["first"], out["why"] = errs.choice(body, "/body", "first", docs), reason(body, "/body", "why")
-    if out["first"] and len(sums) == len(docs) and None not in sums.values():
-        best = [doc for doc in docs if sums[doc] == max(sums.values())]
-        if out["first"] not in best:
-            errs.add("first", "/body/first", f"{out['first']} has {sums[out['first']]}, but the highest total is "
-                     f"{max(sums.values())} ({', '.join(best)}); name one with the highest total")
+    if ranked:
+        order = body.get("ranking")
+        out["why"] = reason(body, "/body", "why")
+        if not valid_order(order, docs):
+            errs.add("ranking", "/body/ranking", "rank all three proposal codes once each, best to worst, without ties")
+        elif None not in sums.values() and set(sums) == set(docs) and not descending(order, sums):
+            errs.add("ranking", "/body/ranking", "rank higher rubric totals first and decide equal totals yourself")
+        else:
+            out["ranking"] = order
+    else:
+        out["first"], out["why"] = errs.choice(body, "/body", "first", docs), reason(body, "/body", "why")
+        if out["first"] and len(sums) == len(docs) and None not in sums.values():
+            best = [doc for doc in docs if sums[doc] == max(sums.values())]
+            if out["first"] not in best:
+                errs.add("first", "/body/first", f"{out['first']} has {sums[out['first']]}, but the highest total is "
+                         f"{max(sums.values())} ({', '.join(best)}); name one with the highest total")
 
     none = body.get("none")
     if type(none) is not dict:
@@ -1041,6 +1055,8 @@ def decode(ballot, map) -> dict:
         errs.add("family", "/family", f"must be one of {', '.join(FAMILIES)}")
     if ballot["status"] not in STATUSES:
         errs.add("status", "/status", f"must be one of {', '.join(STATUSES)}")
+    if "ranking" in body and not valid_order(body["ranking"], map["docs"]):
+        errs.add("ranking", "/body/ranking", "rank exactly the three proposal codes in this view")
     if sorted(row["doc"] for row in body["scores"]) != sorted(map["docs"]):
         errs.add("map", "/body/scores", "the scored proposals are not those of the map")
     for field in ("nominations", "extras"):
@@ -1059,7 +1075,8 @@ def decode(ballot, map) -> dict:
         return sorted(out, key=lambda n: (n["draft"], n["loc"]["start"], n["loc"]["end"], n["mid"] or "",
                                           canon({key: n[key] for key in n if key not in ("doc", "item")})))
     return {"hash": ballot["hash"], "family": ballot["family"], "basis": ballot["basis"], "status": ballot["status"],
-            "first": map["docs"][body["first"]], "first_why": body["why"],
+            **({"ranking": [map["docs"][d] for d in body["ranking"]]} if "ranking" in body else {}),
+            "first": map["docs"][body["ranking"][0] if "ranking" in body else body["first"]], "first_why": body["why"],
             "scores": {map["docs"][row["doc"]]: {"parts": list(row["parts"]), "total": row["total"],
                                                  "strongest": row["strongest"], "defect": row["defect"],
                                                  "refs": [at(ref) for ref in row["refs"]]} for row in body["scores"]},
@@ -1084,8 +1101,20 @@ def _cast(ballots) -> dict:
     return {family: next(b for b in active if b["family"] == family) for family in FAMILIES}
 
 
+def valid_order(order, docs):
+    return (type(order) is list and len(order) == len(docs) == 3
+            and all(type(d) is str for d in order) and set(order) == set(docs))
+
+
+def descending(order, totals):
+    return all(totals[a] >= totals[b] for a, b in zip(order, order[1:]))
+
+
 def tally(freeze, ballots) -> dict:
-    """First choices decide; only at 1-1-1 the sum of the two other families' scores does. Sums, never averages."""
+    """Count three complete rankings. A session frozen before the rule change retains its original tally."""
+    method = freeze.get("voting", LEGACY)
+    if method not in (RANKED, LEGACY):
+        raise Bad("voting", "/freeze/voting", "unknown voting rule")
     cast, drafts, errs = _cast(ballots), freeze["drafts"], _Errors()
     if sorted(d["family"] for d in drafts.values()) != sorted(FAMILIES):
         errs.add("drafts", "/freeze/drafts", "must hold one draft of each family")
@@ -1097,6 +1126,12 @@ def tally(freeze, ballots) -> dict:
                 type(row["total"]) is int and all(type(x) is int and x >= 0 for x in row["parts"])
                 and sum(row["parts"]) == row["total"] <= 100 for row in b["scores"].values()):
             errs.add("scores", "/ballots", f"the ballot of {family} does not hold one whole-number total per draft")
+        elif method == RANKED:
+            order = b.get("ranking")
+            if not valid_order(order, drafts) or not descending(order, totals) or b.get("first") != order[0]:
+                errs.add("ranking", "/ballots", f"{family} needs a complete ranking consistent with its scores")
+        elif "ranking" in b:
+            errs.add("voting", "/ballots", "a ranked ballot cannot enter a legacy vote")
         elif totals.get(b["first"]) != max(totals.values()):
             errs.add("first", "/ballots", f"the first choice of {family} is not among its highest totals")
     errs.stop()
@@ -1104,6 +1139,20 @@ def tally(freeze, ballots) -> dict:
     votes = {d: list(first.values()).count(d) for d in drafts}
     full = {d: sum(b["scores"][d]["total"] for b in cast.values()) for d in drafts}
     external = {d: full[d] - cast[drafts[d]["family"]]["scores"][d]["total"] for d in drafts}
+    if method == RANKED:
+        points = {d: sum(3 - b["ranking"].index(d) for b in cast.values()) for d in drafts}
+        leaders = sorted(d for d in drafts if points[d] == max(points.values()))
+        rows = [{"draft": d, "family": drafts[d]["family"], "points": points[d],
+                 "rank": 1 + sum(x > points[d] for x in points.values()),
+                 "votes": votes[d], "full": full[d], "external": external[d],
+                 "full_rank": 1 + sum(x > full[d] for x in full.values()),
+                 "external_rank": 1 + sum(x > external[d] for x in external.values())} for d in sorted(drafts)]
+        # The external-score note is diagnostic. Its threshold cannot depend on an anonymous draft ID.
+        best_external = max(external[d] for d in leaders)
+        return {"voting": method, "status": "ranked" if len(leaders) == 1 else "tie",
+                "leaders": leaders, "rows": rows, "first": first,
+                "rank_changed": any(r["full_rank"] != r["external_rank"] for r in rows),
+                "dissent": [d for d in sorted(drafts) if d not in leaders and external[d] >= best_external]}
     top = max(votes.values())
     decisive = votes if top > 1 else external
     leaders = sorted(d for d in drafts if decisive[d] == max(decisive.values()))

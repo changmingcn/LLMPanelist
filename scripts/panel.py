@@ -52,7 +52,7 @@ def start(session, args):
         limits.insert(0, "离线演示，全部回答来自示例脚本，未调用任何模型。")
     session.dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     with core.locked(session.dir):
-        state = {"protocol": "v3", "sid": secrets.token_hex(12), "epoch": 1, "phase": "draft",
+        state = {"protocol": "v3", "voting": vote.RANKED, "sid": secrets.token_hex(12), "epoch": 1, "phase": "draft",
                  "disposition": "open", "kind": args.kind, "language": args.language,
                  "demo": args.command == "demo", "created_at": core.now(), "rubric": rubric,
                  "common": {k: session.store.put(v.encode()) for k, v in common.items()},

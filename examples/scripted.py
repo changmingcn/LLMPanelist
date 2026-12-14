@@ -75,7 +75,12 @@ class Seats:
                              "conditions": "总是", "cost": "慢", "insertion": "正文第二步", "test": "跑样例",
                              "combination": [], "assumption": None})
         first = next(c for c, f in own.items() if f == self.first[me])
-        return answer("ballot", view, {"scores": scores, "first": first, "why": f"{first} 的主架构最完整",
+        # Give equal totals an explicit order. Cyclic preferences make three self-first ballots tie.
+        order = list(MARK)
+        start = order.index(self.first[me])
+        cycle = order[start:] + order[:start]
+        ranking = sorted(own, key=lambda code: (-want[own[code]], cycle.index(own[code])))
+        return answer("ballot", view, {"scores": scores, "ranking": ranking, "why": f"{first} 的主架构最完整",
                                        "nominations": noms, "extras": [], "none": {}})
 
     def merger(self, spec, view):

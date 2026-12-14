@@ -8,7 +8,7 @@ import difflib
 import math
 import re
 
-from panel_v3_vote import Bad, FAMILIES, _recoder, canon, digest, resolve_loc
+from panel_v3_vote import Bad, FAMILIES, RANKED, _recoder, canon, digest, resolve_loc
 
 ADOPTED, HAD, REJECTED, PENDING = STATUS = ("采纳", "原有", "否决", "待验")
 CARRIED = (ADOPTED, HAD)                                  # statuses that claim a place in the text
@@ -1357,6 +1357,15 @@ def _listed(values, none="没有") -> str:
     return f"{len(values)}项：{'、'.join(values)}" if values else none
 
 
+def rank_table(tally, ballots, drafts, judges):
+    """Use the same public labels and point matrix for winners and ties."""
+    ordered = sorted(ballots, key=lambda b: list(judges).index(b["family"]))
+    rows = sorted(tally["rows"], key=lambda r: (r["rank"], drafts[r["draft"]]))
+    return _table(("方案", *(judges[b["family"]] for b in ordered), "积分合计", "名次"),
+                  [(drafts[r["draft"]], *(3 - b["ranking"].index(r["draft"]) for b in ordered),
+                    r["points"], r["rank"]) for r in rows])
+
+
 def _means(book) -> list:
     n = len(book.ballots)
     return [[book.draft[r["draft"]], r["votes"], f"{r['full'] / n:.2f}", f"{r['external'] / (n - 1):.2f}", r["rank"],
@@ -1390,12 +1399,17 @@ def _summary(book) -> list:
         "incomplete": "**复核未完成，所附整合稿只是未验收草案。**",
         "repair": "**整合稿待修正，所附文本未验收。**",
         "invalid": "**票选第一、不可验收。投票记录保留，第二名不递补。**"}[s["outcome"]], "", "## 一　谁的架构胜出", ""]
-    out += [f"{winner}得{next(r['votes'] for r in t['rows'] if r['draft'] == book.winner)}张第一票，{_WON[t['status']]}。"
-            f"三家均分由{n}位评委给出，去本家均分由{n - 1}位评委给出，名次从1数起。", ""]
-    out += _table(("方案", "第一票", "三家均分", "去本家均分", "均分名次", "去本家名次"), _means(book))
-    out.append("去掉本家评分后名次有变化。" if t["rank_changed"] else "去掉本家评分后名次没有变化。")
-    if t["dissent"]:
-        out.append(f"去本家均分不低于胜出稿的有{'、'.join(book.draft[d] for d in t['dissent'])}。第一票决定胜负，各家理由见scores.md。")
+    if t.get("voting") == RANKED:
+        points = next(r["points"] for r in t["rows"] if r["draft"] == book.winner)
+        out += [f"{winner}以{points}分胜出。每位评委按名次给3、2、1分，三家积分相加。", ""]
+        out += rank_table(t, book.ballots, book.draft, book.judge)
+    else:
+        out += [f"{winner}得{next(r['votes'] for r in t['rows'] if r['draft'] == book.winner)}张第一票，{_WON[t['status']]}。"
+                f"三家均分由{n}位评委给出，去本家均分由{n - 1}位评委给出，名次从1数起。", ""]
+        out += _table(("方案", "第一票", "三家均分", "去本家均分", "均分名次", "去本家名次"), _means(book))
+        out.append("去掉本家评分后名次有变化。" if t["rank_changed"] else "去掉本家评分后名次没有变化。")
+        if t["dissent"]:
+            out.append(f"去本家均分不低于胜出稿的有{'、'.join(book.draft[d] for d in t['dissent'])}。第一票决定胜负，各家理由见scores.md。")
     out += ["", "## 二　为什么交付这一版", ""]
     out += [f"- 复核人{_DIGIT[i]}盲读：{_prefers(c)}。{book.brief(c['blind']['why'], 240)}"
             for i, c in enumerate(book.final)]
@@ -1470,12 +1484,21 @@ def _sum(rows, key, form, per=1) -> str:
 
 def _scores(book) -> list:
     b = book.b
-    out = ["# 评分和第一票", "", "## 汇总", ""]
-    out += _table(("方案", "第一票", "三家均分", "去本家均分", "均分名次", "去本家名次"), _means(book))
-    out += [f"三家均分是{len(book.ballots)}位评委总分的平均，去本家均分去掉该稿作者家族的评分。评委和方案按同一顺序编号，评委{_DIGIT[0]}与方案{_DIGIT[0]}同家，以下类推。", ""]
+    ranked = book.tally.get("voting") == RANKED
+    if ranked:
+        out = ["# 排名积分和分项评分", "", "每家按第一、第二、第三名分别给3、2、1分。百分制评分用于排位，同分由该评委决定先后。", ""]
+        out += rank_table(book.tally, book.ballots, book.draft, book.judge)
+    else:
+        out = ["# 评分和第一票", "", "## 汇总", ""]
+        out += _table(("方案", "第一票", "三家均分", "去本家均分", "均分名次", "去本家名次"), _means(book))
+        out += [f"三家均分是{len(book.ballots)}位评委总分的平均，去本家均分去掉该稿作者家族的评分。评委和方案按同一顺序编号，评委{_DIGIT[0]}与方案{_DIGIT[0]}同家，以下类推。", ""]
     for x in book.ballots:
-        out += [f"## {book.judge[x['family']]}", "", f"第一票：{book.draft[x['first']]}。{book.cell(x['first_why'])}", ""]
-        out += _table(("方案", *(f"{r['criterion']}（{r['max']}）" for r in b["rubric"]), "总分"),
+        if ranked:
+            order = "、".join(f"{book.draft[d]} {3-i}分" for i, d in enumerate(x["ranking"]))
+            out += [f"## {book.judge[x['family']]}", "", f"{order}。{book.cell(x['first_why'])}", ""]
+        else:
+            out += [f"## {book.judge[x['family']]}", "", f"第一票：{book.draft[x['first']]}。{book.cell(x['first_why'])}", ""]
+        out += _table(("方案", *(f"{r['criterion']}（{r['max']}）" for r in b["rubric"]), "百分制评分" if ranked else "总分"),
                       [(book.draft[d], *x["scores"][d]["parts"], x["scores"][d]["total"]) for d in sorted(x["scores"])])
         for d in sorted(x["scores"]):
             row = x["scores"][d]
@@ -1588,8 +1611,13 @@ def _contributions(book) -> list:
     out = ["# 各家贡献", "", "只记交付稿里留下的措施。原创、提名、查错和整合分开记，一项措施可以同时出现在几家名下。", ""]
     home = {d["family"]: k for k, d in b["drafts"].items()}
     others = len(book.ballots) - 1
-    out += _table(("家族", "方案", "第一票", "去本家均分"), [
-        (c["family"], book.draft[home[c["family"]]], c["votes"], f"{c['external'] / others:.2f}") for c in b["credit"]])
+    if book.tally.get("voting") == RANKED:
+        awards = {r["draft"]: r["points"] for r in book.tally["rows"]}
+        out += _table(("家族", "方案", "积分合计"),
+                      [(c["family"], book.draft[home[c["family"]]], awards[home[c["family"]]]) for c in b["credit"]])
+    else:
+        out += _table(("家族", "方案", "第一票", "去本家均分"), [
+            (c["family"], book.draft[home[c["family"]]], c["votes"], f"{c['external'] / others:.2f}") for c in b["credit"]])
     for v in b["projection"]["views"]:
         for status in CARRIED:
             counts = _counts(v, status)
@@ -1663,6 +1691,9 @@ def _public(book):
     for ballot in out["ballots"]:
         ballot["judge"] = book.judge[ballot["family"]]
         ballot["first"] = book.draft[ballot["first"]]
+        if "ranking" in ballot:
+            ballot["ranking"] = [book.draft[d] for d in ballot["ranking"]]
+            ballot["points"] = dict(zip(ballot["ranking"], (3, 2, 1)))
         for key in ("scores", "none"):
             ballot[key] = {book.draft[d]: val for d, val in ballot[key].items()}
         for n in ballot["nominations"] + ballot["extras"]:
@@ -1855,10 +1886,37 @@ def _recount(e, bundle):
         for key, value in told.items():
             if r[key] != value:
                 e.add("count", f"/count/tally/rows/{r['draft']}/{key}", f"the ballots give {value}, the count says {r[key]}")
-    top = max(r["votes"] for r in tally["rows"])
-    key = "votes" if top > 1 else "external"
-    best = sorted(r["draft"] for r in tally["rows"] if r[key] == max(x[key] for x in tally["rows"]))
-    status = {3: "unanimous", 2: "majority"}.get(top) or ("external" if len(best) == 1 else "tie")
+    if tally.get("voting") == RANKED:
+        # Rebuild independently of tally() from each ballot's ordered codes.
+        totals = dict.fromkeys(drafts, 0)
+        if (len(ballots) != 3 or {b["family"] for b in ballots} != set(FAMILIES)
+                or sorted(r["draft"] for r in tally["rows"]) != sorted(drafts)):
+            e.add("count", "/count/tally", "expected all three proposals and all three judges")
+            return
+        for b in ballots:
+            order = b.get("ranking")
+            if (not isinstance(order, list) or len(order) != 3 or not all(isinstance(d, str) for d in order)
+                    or set(order) != set(drafts)
+                    or order[0] != b["first"] or [b["scores"][d]["total"] for d in order] !=
+                    sorted((v["total"] for v in b["scores"].values()), reverse=True)):
+                e.add("count", "/ballots", "invalid ranking")
+                return
+            for d, points in zip(order, (3, 2, 1)):
+                totals[d] += points
+        for row in tally["rows"]:
+            points = totals[row["draft"]]
+            if row.get("points") != points or row["rank"] != 1 + sum(n > points for n in totals.values()):
+                e.add("count", "/count/tally/rows", "rank points or place differ from ballots")
+        best = sorted(d for d, value in totals.items() if value == max(totals.values()))
+        status = "ranked" if len(best) == 1 else "tie"
+    elif "voting" in tally or any("ranking" in b for b in ballots):
+        e.add("count", "/count/tally/voting", "unknown or inconsistent voting method")
+        return
+    else:
+        top = max(r["votes"] for r in tally["rows"])
+        key = "votes" if top > 1 else "external"
+        best = sorted(r["draft"] for r in tally["rows"] if r[key] == max(x[key] for x in tally["rows"]))
+        status = {3: "unanimous", 2: "majority"}.get(top) or ("external" if len(best) == 1 else "tie")
     if (status, best) != (tally["status"], sorted(tally["leaders"])):
         e.add("count", "/count/tally", f"the ballots give {status} for {', '.join(best)}")
     version, support, trial = {d: x["version"] for d, x in drafts.items()}, {}, {}
